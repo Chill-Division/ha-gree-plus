@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import CloudDevice
@@ -41,7 +42,21 @@ class GreeDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.request_key_refresh: Callable[[], None] | None = None
         client.register(device.mac, device.key, self._handle_message)
 
+    def _device_disabled(self) -> bool:
+        """Return whether the unit's device is disabled in Home Assistant."""
+        registry = dr.async_get(self.hass)
+        identifier = (DOMAIN, self.device.mac)
+        if hasattr(registry, "async_get_device_by_identifier"):
+            entry = registry.async_get_device_by_identifier(identifier, self.config_entry.entry_id)
+        else:  # Home Assistant < 2026.11
+            entry = registry.async_get_device(identifiers={identifier})
+        return entry is not None and entry.disabled_by is not None
+
     async def _async_update_data(self) -> dict[str, Any]:
+        # Don't send status requests for units the user disabled, e.g. units
+        # controlled locally by another integration.
+        if self._device_disabled():
+            return self.data or {}
         try:
             reply = await self.client.request(self.device.mac, status_payload(self.device.mac))
         except GreeRequestError as err:
