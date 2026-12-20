@@ -27,10 +27,12 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.gree_plus.api import GreeAuthError
+from custom_components.gree_plus.const import DOMAIN
 from custom_components.gree_plus.protocol import STATUS_COLS
 
 from .conftest import DEVICE, MAC
@@ -222,3 +224,32 @@ async def test_diagnostics_are_redacted(hass: HomeAssistant, fake_broker, config
     text = str(diag)
     assert "hunter2" not in text and DEVICE.key not in text and "grower@example.com" not in text
     assert diag["units"][MAC]["state"]["SetTem"] == 19
+
+
+async def test_disabled_device_is_not_polled(hass: HomeAssistant, fake_broker, config_entry) -> None:
+    """A device disabled in HA is not polled, until it is enabled again."""
+    await _setup(hass, config_entry)
+    registry = dr.async_get(hass)
+    device = registry.async_get_device_by_identifier((DOMAIN, MAC), config_entry.entry_id)
+    assert device is not None
+    registry.async_update_device(device.id, disabled_by=dr.DeviceEntryDisabler.USER)
+
+    before = len(fake_broker.instance.sent)
+    coordinator = config_entry.runtime_data.coordinators[MAC]
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(fake_broker.instance.sent) == before
+    assert coordinator.last_update_success
+
+    # A reload with the device already disabled does not poll it at setup either.
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert fake_broker.instance.sent == []
+
+    # Re-enabling the device resumes polling.
+    device = registry.async_get_device_by_identifier((DOMAIN, MAC), config_entry.entry_id)
+    assert device is not None
+    registry.async_update_device(device.id, disabled_by=None)
+    coordinator = config_entry.runtime_data.coordinators[MAC]
+    await coordinator.async_refresh()
+    assert len(fake_broker.instance.sent) == 1
